@@ -1,0 +1,80 @@
+# Hunt output directories
+hunts/
+**/hunt_*/
+
+# Recon data (large, regeneratable)
+*_subfinder_subdomains.txt
+*_live_subdomains.txt
+*_reachable_hosts.txt
+*_live_clean.txt
+
+# Scan outputs
+**/ffuf_results/
+**/ffuf/
+**/js_downloads/
+**/sqli/
+**/nikto/
+nmap_*.txt
+
+# Downloaded files
+safetyhub_js/
+safetyhub_probe_results/
+
+# Secrets and credentials
+*.env
+credentials*
+tokens*
+cookies*
+
+# OS / Editor
+.DS_Store
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+Pipfile.lock
+
+# Large binaries
+*.tar.gz
+*.zip
+*.7z
+
+# Claude internals
+.claude/
+
+# Target-specific research data (sensitive — do not commit)
+Bugcrowd/
+HackerOne/
+submitted_findings.txt
+
+# Program-specific research directories
+Fastec/
+Shopify/
+Twilio/
+Vercel Open Source/
+agents/
+bheh_tools/
+chime.com/
+crypto_com/
+manager.thefork.com/
+mpesa/
+netflix/
+netscaler/
+openai/
+opera.com/
+optimism/
+pinterest.com/
+proxy-production.lime.bike/
+soundcloud.com/
+unico.io/
+
+# Standalone campaign scripts and misc
+campaign.sh
+CLAUDE.md
+CLAUDE_BUG_BOUNTY_INSTRUCTIONS.md
