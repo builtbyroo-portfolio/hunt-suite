@@ -152,7 +152,11 @@ if check_tool nikto 2>/dev/null; then
 fi
 
 # ═══ CORS Misconfiguration Scanning ═══
-info "Scanning for CORS misconfiguration (arbitrary origin + credentials)..."
+# NOTE: CORS has 0% acceptance rate (4/4 rejected: Chime, SEEK, Indeed x2).
+# Only CORS_CRIT (origin reflected + credentials=true) is worth manual review,
+# and ONLY if the endpoint returns sensitive user data (not public content).
+# All CORS findings are tagged DO_NOT_SUBMIT by default.
+info "Scanning for CORS misconfiguration (credentials + sensitive data only)..."
 > "${OUT_DIR}/cors_findings.txt"
 head -50 "$urls_input" | while read -r target_url; do
     [ -z "$target_url" ] && continue
@@ -165,22 +169,19 @@ head -50 "$urls_input" | while read -r target_url; do
 
     if echo "$acao" | grep -qi "evil.com"; then
         if echo "$acac" | grep -qi "true"; then
-            echo "CORS_CRIT: ${target_url} | Origin reflected + Credentials=true" >> "${OUT_DIR}/cors_findings.txt"
-        else
-            echo "CORS_MED: ${target_url} | Origin reflected (no credentials)" >> "${OUT_DIR}/cors_findings.txt"
+            # Only CRIT is worth investigating — and only with sensitive data proof
+            echo "[DO_NOT_SUBMIT:CORS_NEEDS_DATA_THEFT_POC] CORS_CRIT: ${target_url} | Origin reflected + Credentials=true — MUST build HTML PoC stealing sensitive session data to submit" >> "${OUT_DIR}/cors_findings.txt"
         fi
-    elif echo "$acao" | grep -q '\*'; then
-        if echo "$acac" | grep -qi "true"; then
-            echo "CORS_NOTE: ${target_url} | Wildcard + Credentials (browser blocks, but misconfigured)" >> "${OUT_DIR}/cors_findings.txt"
-        fi
+        # CORS_MED (no credentials) = never reportable, don't even log
     fi
+    # Wildcard CORS = browser prevents credentials, never reportable
 done
 
 cors_count=$(count_lines "${OUT_DIR}/cors_findings.txt")
-log "CORS findings: ${cors_count}"
+log "CORS findings: ${cors_count} (all tagged DO_NOT_SUBMIT — need manual data theft PoC)"
 if [ "$cors_count" -gt 0 ]; then
-    warn "CORS misconfigurations detected!"
-    echo "# --- CORS Misconfiguration ---" >> "${OUT_DIR}/misc_findings.txt"
+    warn "CORS findings detected but tagged DO_NOT_SUBMIT — 0% acceptance without data theft PoC"
+    echo "# --- CORS Misconfiguration (DO NOT SUBMIT without data theft PoC) ---" >> "${OUT_DIR}/misc_findings.txt"
     cat "${OUT_DIR}/cors_findings.txt" >> "${OUT_DIR}/misc_findings.txt"
 fi
 

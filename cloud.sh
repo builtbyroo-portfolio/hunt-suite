@@ -407,6 +407,25 @@ validate_findings() {
                     ;;
             esac
 
+            # ── Recon-Only Detection ──
+            # Tag surface-level findings that lack demonstrated exploitation
+            local is_recon_only=false
+            if [[ "$validation_detail" == "DO_NOT_SUBMIT" ]]; then
+                is_recon_only=true  # Already tagged (e.g., SRI)
+            elif echo "$line" | grep -qiP '(/health|/version|/status|/info)$' && \
+                 ! echo "$line" | grep -qiP '(secret|credential|password|token|AKIA)'; then
+                is_recon_only=true  # Health/version endpoints without secrets
+            elif echo "$line" | grep -qiP '(fingerprint|banner|server.header)' && \
+                 ! echo "$line" | grep -qiP '(CVE-|exploit|critical)'; then
+                is_recon_only=true  # Version fingerprinting without CVE chain
+            fi
+
+            if $is_recon_only; then
+                echo "[DO_NOT_SUBMIT:RECON_ONLY] ${line}" >> "$validated_file"
+                warn "RECON-ONLY (no exploitation): ${url:-$line}"
+                continue
+            fi
+
             if [[ "$status" =~ ^(200|301|302|401|403|500)$ ]]; then
                 echo "[CONFIRMED:${status}${validation_detail:+ ${validation_detail}}] ${line}" >> "$validated_file"
                 ((confirmed++)) || true
@@ -416,8 +435,27 @@ validate_findings() {
         done < "$fpath"
     done
 
+    # ── Apply Bugcrowd Universal Exclusion Filter ──
+    local tmp_excl; tmp_excl=$(mktemp)
+    filter_standard_exclusions "$validated_file" "$tmp_excl"
+    mv "$tmp_excl" "$validated_file"
+    local tmp_scope; tmp_scope=$(mktemp)
+    filter_oos_findings "$validated_file" "$tmp_scope"
+    mv "$tmp_scope" "$validated_file"
+
+    local recon_only_count
+    recon_only_count=$(grep -c '^\[DO_NOT_SUBMIT' "$validated_file" 2>/dev/null || echo 0)
+    local std_excl_count
+    std_excl_count=$(grep -c '^\[DO_NOT_SUBMIT:STANDARD_EXCLUSION\]' "$validated_file" 2>/dev/null || echo 0)
+
     if [ "$total" -gt 0 ]; then
         log "Validation: ${confirmed}/${total} findings confirmed"
+        if [ "$recon_only_count" -gt 0 ]; then
+            warn "DO_NOT_SUBMIT total: ${recon_only_count}"
+        fi
+        if [ "$std_excl_count" -gt 0 ]; then
+            warn "Bugcrowd standard exclusions (P5): ${std_excl_count}"
+        fi
         if [ "$high_confidence" -gt 0 ]; then
             warn "HIGH-CONFIDENCE findings: ${high_confidence} (see priority_findings.txt)"
         fi

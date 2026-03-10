@@ -99,7 +99,7 @@ CREDENTIAL_PATTERNS=(
     "SQUARE_OAUTH_SECRET|sq0csp-[A-Za-z0-9_-]{43}|CRITICAL|Square OAuth Secret"
     "SHOPIFY_ACCESS_TOKEN|shpat_[a-fA-F0-9]{32}|CRITICAL|Shopify Access Token"
     "SHOPIFY_SHARED_SECRET|shpss_[a-fA-F0-9]{32}|CRITICAL|Shopify Shared Secret"
-    "PAYPAL_BRAINTREE_TOKEN|access_token\\$production\\$[a-z0-9]{16}\\$[a-f0-9]{32}|CRITICAL|PayPal/Braintree Access Token"
+    'PAYPAL_BRAINTREE_TOKEN|access_token\$production\$[a-z0-9]{16}\$[a-f0-9]{32}|CRITICAL|PayPal/Braintree Access Token'
     "PRIVATE_KEY|-----BEGIN (RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----|CRITICAL|Private Key"
     "MONGODB_URI|mongodb(\\+srv)?://[a-zA-Z0-9._:%-]+@[a-zA-Z0-9._-]+|CRITICAL|MongoDB Connection String"
     "POSTGRES_URI|postgres(ql)?://[a-zA-Z0-9._:%-]+@[a-zA-Z0-9._-]+|CRITICAL|PostgreSQL Connection String"
@@ -381,7 +381,8 @@ if $has_aws_cli; then
     fi
 else
     # Check findings for AKIA keys and suggest validation
-    akia_count=$(grep -c 'AKIA[A-Z0-9]\{16\}' "$SECRETS_FINDINGS" 2>/dev/null || echo 0)
+    akia_count=$(grep -c 'AKIA[A-Z0-9]\{16\}' "$SECRETS_FINDINGS" 2>/dev/null | tr -d '[:space:]' || echo 0)
+    [[ -z "$akia_count" ]] && akia_count=0
     if [ "$akia_count" -gt 0 ]; then
         warn "  aws CLI not installed — cannot validate ${akia_count} AWS keys"
         warn "  Install aws-cli and run: aws sts get-caller-identity --access-key-id AKIA... --secret-access-key ..."

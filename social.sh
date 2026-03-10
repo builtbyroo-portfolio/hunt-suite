@@ -418,8 +418,27 @@ validate_findings() {
         done < "$fpath"
     done
 
+    # ── Apply Bugcrowd Universal Exclusion Filter ──
+    local tmp_excl; tmp_excl=$(mktemp)
+    filter_standard_exclusions "$validated_file" "$tmp_excl"
+    mv "$tmp_excl" "$validated_file"
+    local tmp_scope; tmp_scope=$(mktemp)
+    filter_oos_findings "$validated_file" "$tmp_scope"
+    mv "$tmp_scope" "$validated_file"
+
+    local dns_count
+    dns_count=$(grep -c '^\[DO_NOT_SUBMIT' "$validated_file" 2>/dev/null || echo 0)
+    local std_excl_count
+    std_excl_count=$(grep -c '^\[DO_NOT_SUBMIT:STANDARD_EXCLUSION\]' "$validated_file" 2>/dev/null || echo 0)
+
     if [ "$total" -gt 0 ]; then
         log "Validation: ${confirmed}/${total} findings confirmed"
+        if [ "$dns_count" -gt 0 ]; then
+            warn "DO_NOT_SUBMIT total: ${dns_count}"
+        fi
+        if [ "$std_excl_count" -gt 0 ]; then
+            warn "Bugcrowd standard exclusions (P5): ${std_excl_count}"
+        fi
         if [ "$high_confidence" -gt 0 ]; then
             warn "HIGH-CONFIDENCE findings: ${high_confidence} (see priority_findings.txt)"
         fi

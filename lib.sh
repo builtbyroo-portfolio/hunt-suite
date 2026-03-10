@@ -198,3 +198,247 @@ list_submitted() {
     count=$(grep -cv '^[[:space:]]*#\|^[[:space:]]*$' "$SUBMITTED_FILE" 2>/dev/null || echo 0)
     echo "  Total: ${count} patterns"
 }
+
+# ── Bugcrowd Universal Exclusion Filter ───────────────────────
+# Based on Bugcrowd Standard Disclosure Terms + VRT P5 categories
+# These findings are NEVER rewardable on ANY Bugcrowd program.
+
+# Check if a finding line matches a universal Bugcrowd exclusion.
+# Returns 0 (true) if the finding should be excluded, 1 (false) if OK.
+is_standard_exclusion() {
+    local line="$1"
+    local lower
+    lower=$(echo "$line" | tr '[:upper:]' '[:lower:]')
+
+    # P5: Version/banner disclosure without CVE exploitation
+    if echo "$lower" | grep -qE '(banner|fingerprint|server.header|x-powered-by|version.disclos)' && \
+       ! echo "$lower" | grep -qiE '(CVE-|exploit|rce|injection|bypass|data.access)'; then
+        return 0
+    fi
+
+    # P5: Missing security headers (standalone)
+    if echo "$lower" | grep -qE '(missing.*(hsts|strict-transport|x-frame|x-content-type|csp|content-security|referrer-policy|permissions-policy|x-xss-protection))' && \
+       ! echo "$lower" | grep -qiE '(bypass|injection|exploit)'; then
+        return 0
+    fi
+
+    # P5: Directory listing (non-sensitive)
+    if echo "$lower" | grep -qE '(directory.listing|index.of)' && \
+       ! echo "$lower" | grep -qiE '(password|secret|credential|key|token|backup|\.env|\.sql|\.bak)'; then
+        return 0
+    fi
+
+    # P5: Missing cookie flags (standalone)
+    if echo "$lower" | grep -qE '(missing.*(secure|httponly|samesite).*(flag|attribute|cookie))' && \
+       ! echo "$lower" | grep -qiE '(session.hijack|fixation|theft)'; then
+        return 0
+    fi
+
+    # P5: Username enumeration
+    if echo "$lower" | grep -qE '(username.enum|user.enum|wp-json/wp/v2/users)' && \
+       ! echo "$lower" | grep -qiE '(brute.force.success|credential.stuff|account.takeover)'; then
+        return 0
+    fi
+
+    # P5: CAPTCHA issues
+    if echo "$lower" | grep -qE '(missing.captcha|weak.captcha|captcha.bypass)' && \
+       ! echo "$lower" | grep -qiE '(brute.force.success|account.takeover|rate.limit.bypass)'; then
+        return 0
+    fi
+
+    # P5: Clickjacking on non-sensitive pages
+    if echo "$lower" | grep -qE '(clickjack|x-frame-options|frameable)' && \
+       ! echo "$lower" | grep -qiE '(login|account|settings|payment|admin|password|delete|transfer)'; then
+        return 0
+    fi
+
+    # P5: CSRF on anonymous/logout
+    if echo "$lower" | grep -qE '(csrf.*(logout|anonymous|unauthenticated|public.form))'; then
+        return 0
+    fi
+
+    # P5: Known public files
+    if echo "$lower" | grep -qE '(robots\.txt|sitemap\.xml|crossdomain\.xml|\.well-known|security\.txt)' && \
+       ! echo "$lower" | grep -qiE '(secret|credential|password|disallow.*(admin|internal))'; then
+        return 0
+    fi
+
+    # P5: GraphQL introspection alone
+    if echo "$lower" | grep -qE '(graphql.*introspection|__schema|__type)' && \
+       ! echo "$lower" | grep -qiE '(data.access|auth.bypass|sensitive.field|pii|mutation.exploit)'; then
+        return 0
+    fi
+
+    # P5: Source maps on internal/infra tools
+    if echo "$lower" | grep -qE '(\.js\.map|source.?map)' && \
+       ! echo "$lower" | grep -qiE '(credential|secret|api.key|password|live_|private.key)'; then
+        return 0
+    fi
+
+    # P5: SRI missing (standalone)
+    if echo "$lower" | grep -qE '(subresource.integrity|sri.missing|integrity.attribute)'; then
+        return 0
+    fi
+
+    # P5: CORS on write-only/ingest endpoints
+    if echo "$lower" | grep -qE '(cors.*(ingest|collector|intake|hec|logging|beacon|track))'; then
+        return 0
+    fi
+
+    # P5: EOL/outdated software without exploitation
+    if echo "$lower" | grep -qE '(end.of.life|eol|outdated.*(software|version|component))' && \
+       ! echo "$lower" | grep -qiE '(CVE-|exploit|rce|injection|data.access)'; then
+        return 0
+    fi
+
+    # P5: Stack traces / error messages
+    if echo "$lower" | grep -qE '(stack.trace|verbose.error|debug.mode|error.message.disclos)' && \
+       ! echo "$lower" | grep -qiE '(credential|secret|password|api.key|token|database|internal.path)'; then
+        return 0
+    fi
+
+    # P5: Login page without bypass (exposed portal but protected)
+    if echo "$lower" | grep -qE '(login.page|admin.panel|management.console)' && \
+       echo "$lower" | grep -qE '(401|403|redirect|protected|requires.auth)' && \
+       ! echo "$lower" | grep -qiE '(bypass|default.cred|unauth.access)'; then
+        return 0
+    fi
+
+    # P5: Vendor-default API documentation paths
+    if echo "$lower" | grep -qE '(swagger|openapi|api.doc|wsdl.disclos)' && \
+       ! echo "$lower" | grep -qiE '(unauth.data|sensitive|credential|internal.endpoint|undocumented)'; then
+        return 0
+    fi
+
+    # P5: Unsafe HTTP methods without exploitation
+    if echo "$lower" | grep -qE '(trace.method|options.method|unsafe.http.method)' && \
+       ! echo "$lower" | grep -qiE '(xst|exploit|bypass)'; then
+        return 0
+    fi
+
+    # P5: DNSSEC missing
+    if echo "$lower" | grep -qE '(dnssec.missing|dnssec.not.configured)'; then
+        return 0
+    fi
+
+    # P5: Self-XSS
+    if echo "$lower" | grep -qE '(self-xss|self.xss|xss.*self)'; then
+        return 0
+    fi
+
+    return 1
+}
+
+# Apply universal exclusion filter to a findings file.
+# Adds [DO_NOT_SUBMIT:STANDARD_EXCLUSION] tag to matching lines.
+# Usage: filter_standard_exclusions input_file output_file
+filter_standard_exclusions() {
+    local input_file="$1"
+    local output_file="$2"
+    [ ! -f "$input_file" ] && return
+
+    local excluded=0
+    > "$output_file"
+    while IFS= read -r line; do
+        [[ -z "$line" ]] && continue
+        # Skip lines already tagged
+        if echo "$line" | grep -q '^\[DO_NOT_SUBMIT'; then
+            echo "$line" >> "$output_file"
+            continue
+        fi
+        if is_standard_exclusion "$line"; then
+            echo "[DO_NOT_SUBMIT:STANDARD_EXCLUSION] $line" >> "$output_file"
+            ((excluded++)) || true
+        else
+            echo "$line" >> "$output_file"
+        fi
+    done < "$input_file"
+    if [ "$excluded" -gt 0 ]; then
+        warn "Standard exclusions: tagged ${excluded} findings as DO_NOT_SUBMIT (Bugcrowd universal P5)"
+    fi
+}
+
+# Check if a URL/host is in the program's scope targets.
+# Reads scope from $HUNT_DIR/scope_targets.txt (one target per line).
+# Returns 0 if in scope, 1 if OOS.
+is_in_scope() {
+    local url="$1"
+    local scope_file="${HUNT_DIR:-$OUT_DIR}/scope_targets.txt"
+    [ ! -f "$scope_file" ] && return 0  # No scope file = skip check (backwards compat)
+
+    local host
+    host=$(echo "$url" | sed -E 's|^https?://||;s|/.*||;s|:[0-9]+$||')
+
+    while IFS= read -r target; do
+        [[ "$target" =~ ^[[:space:]]*# ]] && continue
+        [[ -z "${target// }" ]] && continue
+        # Wildcard match: *.example.com matches sub.example.com
+        if [[ "$target" == \** ]]; then
+            local domain="${target#\*.}"
+            if [[ "$host" == *"$domain" ]]; then
+                return 0
+            fi
+        else
+            # Exact match or subdomain match
+            if [[ "$host" == "$target" ]] || [[ "$host" == *".$target" ]]; then
+                return 0
+            fi
+        fi
+    done < "$scope_file"
+    return 1
+}
+
+# Tag OOS findings in a file.
+# Usage: filter_oos_findings input_file output_file
+filter_oos_findings() {
+    local input_file="$1"
+    local output_file="$2"
+    local scope_file="${HUNT_DIR:-$OUT_DIR}/scope_targets.txt"
+    [ ! -f "$input_file" ] && return
+    [ ! -f "$scope_file" ] && cp "$input_file" "$output_file" && return
+
+    local oos_count=0
+    > "$output_file"
+    while IFS= read -r line; do
+        [[ -z "$line" ]] && continue
+        # Extract URL from finding line
+        local url
+        url=$(echo "$line" | grep -oP 'https?://[^\s"<>]+' | head -1)
+        if [ -n "$url" ] && ! is_in_scope "$url"; then
+            echo "[DO_NOT_SUBMIT:OOS] $line" >> "$output_file"
+            ((oos_count++)) || true
+        else
+            echo "$line" >> "$output_file"
+        fi
+    done < "$input_file"
+    if [ "$oos_count" -gt 0 ]; then
+        warn "Scope filter: tagged ${oos_count} findings as DO_NOT_SUBMIT:OOS (out of scope)"
+    fi
+}
+
+# ── Impact Gate ──
+# Runs impact_gate.py to filter findings matching known-rejected patterns.
+# Based on 19 Bugcrowd rejections (2026-03). Use on any findings file.
+# Usage: run_impact_gate input_file output_file [--strict]
+run_impact_gate() {
+    local input_file="$1" output_file="$2" strict="${3:-}"
+    local gate_script="${HUNT_DIR:-$(dirname "$0")}/scripts/impact_gate.py"
+    [[ ! -f "$gate_script" ]] && return 0
+    [[ ! -f "$input_file" ]] && return 0
+
+    local args=(--input "$input_file" --output "$output_file")
+    [[ "$strict" == "--strict" ]] && args+=(--strict)
+
+    python3 "$gate_script" "${args[@]}" 2>/dev/null
+    local killed_file
+    if [[ "$input_file" == *.json ]]; then
+        killed_file="${output_file%.json}.killed.json"
+    else
+        killed_file="${output_file%.txt}.killed.txt"
+    fi
+    if [[ -f "$killed_file" ]]; then
+        local kill_count
+        kill_count=$(grep -c 'KILLED\|killed' "$killed_file" 2>/dev/null || echo 0)
+        [[ "$kill_count" -gt 0 ]] && warn "Impact gate: killed ${kill_count} known-rejected patterns"
+    fi
+}

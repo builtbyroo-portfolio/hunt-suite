@@ -134,6 +134,39 @@ nuclei -l "$scan_list" \
     -o "${OUT_DIR}/nuclei_panels.txt" 2>/dev/null || true
 log "Exposed panels: $(count_lines "${OUT_DIR}/nuclei_panels.txt") findings"
 
+# ── Custom Templates (high-value, hand-written for cashflow VRT) ──
+CUSTOM_TEMPLATES="${NUCLEI_TEMPLATES}/custom"
+if [ -d "$CUSTOM_TEMPLATES" ] && [ "$(find "$CUSTOM_TEMPLATES" -name '*.yaml' 2>/dev/null | wc -l)" -gt 0 ]; then
+    info "Nuclei scan: custom templates (cashflow VRT)..."
+    nuclei -l "$scan_list" \
+        "${HUNT_UA_ARGS[@]}" \
+        -t "$CUSTOM_TEMPLATES/" \
+        -c "${THREADS}" -silent \
+        -o "${OUT_DIR}/nuclei_custom.txt" 2>/dev/null || true
+    custom_count=$(count_lines "${OUT_DIR}/nuclei_custom.txt")
+    log "Custom template findings: ${custom_count}"
+    if [ "$custom_count" -gt 0 ]; then
+        warn "CUSTOM TEMPLATE HIT — high-confidence finding!"
+    fi
+fi
+
+# ── GraphQL Security Audit (graphql-cop) ──
+GRAPHQL_COP="${HOME}/tools/graphql-cop/graphql-cop.py"
+if [ -f "$GRAPHQL_COP" ] && [ -s "$scan_list" ]; then
+    info "Running graphql-cop on discovered GraphQL endpoints..."
+    > "${OUT_DIR}/graphql_audit.txt"
+    # Find GraphQL endpoints from URLs
+    graphql_targets=$(grep -iP '(graphql|gql|api)' "$scan_list" 2>/dev/null | head -20)
+    if [ -n "$graphql_targets" ]; then
+        while read -r gql_url; do
+            [ -z "$gql_url" ] && continue
+            python3 "$GRAPHQL_COP" -t "$gql_url" 2>/dev/null >> "${OUT_DIR}/graphql_audit.txt" || true
+        done <<< "$graphql_targets"
+        gql_count=$(grep -c "FOUND" "${OUT_DIR}/graphql_audit.txt" 2>/dev/null || echo 0)
+        log "GraphQL audit findings: ${gql_count}"
+    fi
+fi
+
 # ── Consolidate ──
 cat "${OUT_DIR}"/nuclei_critical_high.txt "${OUT_DIR}"/nuclei_medium.txt \
     "${OUT_DIR}"/nuclei_exposures.txt "${OUT_DIR}"/nuclei_all_urls.txt \

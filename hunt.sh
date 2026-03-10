@@ -20,7 +20,7 @@ set -uo pipefail
 HUNT_DIR="$(dirname "$(readlink -f "$0")")"
 source "${HUNT_DIR}/lib.sh"
 
-VERSION="4.0.0"
+VERSION="4.1.0"
 MAX_JS=300
 MAX_PARAMS=150
 MAX_FUZZ_TARGETS=25
@@ -45,7 +45,7 @@ banner() {
     cat << 'EOF'
   ╦ ╦╦ ╦╔╗╔╔╦╗
   ╠═╣║ ║║║║ ║
-  ╩ ╩╚═╝╝╚╝ ╩  v4.0
+  ╩ ╩╚═╝╝╚╝ ╩  v4.1
   Modular Bug Bounty Hunter
 EOF
     echo -e "${NC}"
@@ -345,6 +345,9 @@ validate_findings() {
         secrets_findings.txt sweep_findings.txt misc_findings.txt
         takeover_findings.txt jwt_findings.txt idor_findings.txt
         proto_findings.txt race_findings.txt validated_credentials.txt
+        nextjs_findings.txt unicode_findings.txt pathtraversal_findings.txt
+        ssti_findings.txt orm_findings.txt deserial_findings.txt
+        h2c_findings.txt
     )
     local total=0 confirmed=0 high_confidence=0
     local validated_file="${OUT_DIR}/validated_findings.txt"
@@ -370,17 +373,12 @@ validate_findings() {
             # Type-aware validation
             case "$finding_type" in
                 misc)
-                    # CORS: verify origin reflection is still present
+                    # CORS: DO NOT prioritize — 0% acceptance rate across 4 programs
+                    # Only flag if we can prove credential-based data theft
                     if echo "$line" | grep -qi "CORS"; then
-                        local cors_check
-                        cors_check=$(curl -sk -H "Origin: https://evil.com" -D- -o /dev/null --max-time 8 "$url" 2>/dev/null)
-                        if echo "$cors_check" | grep -qi "evil.com"; then
-                            validation_detail="CORS_REFLECTED"
-                            ((high_confidence++)) || true
-                            echo "[PRIORITY:CORS] ${line}" >> "$priority_file"
-                        else
-                            validation_detail="CORS_FIXED"
-                        fi
+                        validation_detail="CORS_DEPRIORITIZED"
+                        # Skip prioritization — CORS findings waste signal score
+                        # To make CORS reportable: build HTML PoC stealing logged-in user data
                     fi
                     ;;
                 xss)
@@ -460,6 +458,69 @@ validate_findings() {
                     ;;
             esac
 
+            # ── Recon-Only Detection ──
+            # Tag findings that are surface-level discovery without demonstrated exploitation.
+            # These get [DO_NOT_SUBMIT] — programs reject "endpoint exists" without proven impact.
+            local is_recon_only=false
+            if echo "$line" | grep -qiP '(stats\.do|threads\.do|background_progress_worker|xmlstats\.do)' && \
+               ! echo "$line" | grep -qiP '(password|secret|token|session|credential|PII|SSN)'; then
+                is_recon_only=true  # ServiceNow debug endpoints without sensitive data extraction
+            elif echo "$line" | grep -qiP 'wp-json/wp/v2/users'; then
+                is_recon_only=true  # WordPress user enum = intended functionality
+            elif echo "$line" | grep -qiP '(\.asmx\?wsdl|\.asmx\?WSDL)' && \
+                 ! echo "$line" | grep -qiP '(EXPLOITABLE|DATA_ACCESS|AUTH_BYPASS)'; then
+                is_recon_only=true  # ASMX WSDL disclosure without exploitation
+            elif echo "$line" | grep -qiP '(/api/v1/health|/api/v1/version|actuator/health|actuator/info)' && \
+                 ! echo "$line" | grep -qiP '(secret|credential|password|internal)'; then
+                is_recon_only=true  # Health/version endpoints without sensitive data
+            elif echo "$line" | grep -qiP '(IIS.*default|iisstart\.htm|welcome.*page)'; then
+                is_recon_only=true  # Default web server pages
+            elif echo "$line" | grep -qiP 'Telerik.*WebResource' && \
+                 ! echo "$line" | grep -qiP '(EXPLOITABLE|RCE|UPLOAD|CVE.*confirmed)'; then
+                is_recon_only=true  # Telerik handler presence without exploitation proof
+            elif echo "$line" | grep -qiP '(fingerprint|banner|version)' && \
+                 ! echo "$line" | grep -qiP '(CVE-|critical|high|exploit)'; then
+                is_recon_only=true  # Version/banner disclosure without CVE chain
+            # ── Rejection-learned patterns (19 Bugcrowd rejections 2026-03) ──
+            elif echo "$line" | grep -qiP 'CORS' && \
+                 ! echo "$line" | grep -qiP '(steal|exfiltrate|session_data|pii_theft|poc\.html)'; then
+                is_recon_only=true  # CORS without data theft PoC (4 rejections)
+            elif echo "$line" | grep -qiP '(\.js\.map|source.map|sourcemap)' && \
+                 ! echo "$line" | grep -qiP '(api_key_works|credential_valid|secret_verified)'; then
+                is_recon_only=true  # Source maps without working secrets (3 rejections)
+            elif echo "$line" | grep -qiP '(dangling.cname|nxdomain.*cname|subdomain.takeover)' && \
+                 ! echo "$line" | grep -qiP '(CLAIMABLE|claimed|proof_of_control|hosted)'; then
+                is_recon_only=true  # Theoretical subdomain takeover (2 rejections)
+            elif echo "$line" | grep -qiP '(origin.ip|internal.ip|x-powered-by|server.header.*version)' && \
+                 ! echo "$line" | grep -qiP '(waf_bypass|direct_access|ssrf)'; then
+                is_recon_only=true  # Header/IP info disclosure (2 rejections)
+            elif echo "$line" | grep -qiP '(clickjack|frameable|x-frame-options.miss)' && \
+                 ! echo "$line" | grep -qiP '(sensitive_action|disable_2fa|delete_account)'; then
+                is_recon_only=true  # Clickjacking without sensitive action (1 rejection)
+            elif echo "$line" | grep -qiP '(swagger|openapi|api.doc|developer.portal|backstage)' && \
+                 ! echo "$line" | grep -qiP '(private_data|admin_access|write_access|auth_bypass)'; then
+                is_recon_only=true  # Public API docs / dev portals (2 rejections)
+            elif echo "$line" | grep -qiP '(graphql.*introspection|__schema)' && \
+                 ! echo "$line" | grep -qiP '(data_access|mutation|pii|admin)'; then
+                is_recon_only=true  # GraphQL introspection without data access
+            # ── Additional rejection-learned patterns (25 submissions 2026-03) ──
+            elif echo "$line" | grep -qiP '(splunk.*hec|collector/health|splunk-ingest)' && \
+                 ! echo "$line" | grep -qiP '(search_api|admin_access|read_data)'; then
+                is_recon_only=true  # Splunk HEC = write-only, CORS irrelevant (1 rejection)
+            elif echo "$line" | grep -qiP '(sentry.dsn|amplitude|datadog.rum|launchdarkly.client|segment.write|readme.api|mui.license|posthog.api)' && \
+                 ! echo "$line" | grep -qiP '(server_key|secret_key|admin_api|write_access)'; then
+                is_recon_only=true  # Client-side analytics keys = public by design
+            elif echo "$line" | grep -qiP '(open.redirect|redirect_found|url.redirect)' && \
+                 ! echo "$line" | grep -qiP '(token_theft|oauth_hijack|ssrf|chain|session)'; then
+                is_recon_only=true  # Open redirect without exploitation chain
+            fi
+
+            if $is_recon_only; then
+                echo "[DO_NOT_SUBMIT:RECON_ONLY] ${line}" >> "$validated_file"
+                warn "RECON-ONLY (no exploitation): ${url:-$line}"
+                continue
+            fi
+
             if [[ "$status" =~ ^(200|301|302|401|403|500)$ ]]; then
                 echo "[CONFIRMED:${status}${validation_detail:+ ${validation_detail}}] ${line}" >> "$validated_file"
                 ((confirmed++)) || true
@@ -469,8 +530,54 @@ validate_findings() {
         done < "$fpath"
     done
 
+    # Count recon-only findings
+    local recon_only_count
+    recon_only_count=$(grep -c '^\[DO_NOT_SUBMIT:RECON_ONLY\]' "$validated_file" 2>/dev/null || echo 0)
+
+    # ── Apply Bugcrowd Universal Exclusion Filter ──
+    # Tags P5/informational findings that are NEVER rewardable on any program
+    local tmp_exclusion
+    tmp_exclusion=$(mktemp)
+    filter_standard_exclusions "$validated_file" "$tmp_exclusion"
+    mv "$tmp_exclusion" "$validated_file"
+
+    # ── Apply Scope Filter (if scope_targets.txt exists) ──
+    local tmp_scope
+    tmp_scope=$(mktemp)
+    filter_oos_findings "$validated_file" "$tmp_scope"
+    mv "$tmp_scope" "$validated_file"
+
+    # ── Apply Impact Gate (text-mode filter for known-rejected patterns) ──
+    if [[ -f "${HUNT_DIR}/scripts/impact_gate.py" ]]; then
+        local gated_file="${OUT_DIR}/gated_findings.txt"
+        python3 "${HUNT_DIR}/scripts/impact_gate.py" \
+            --input "$validated_file" \
+            --output "$gated_file" 2>/dev/null
+        local gate_killed
+        gate_killed=$(wc -l < "${gated_file%.txt}.killed.txt" 2>/dev/null | tr -d ' ' || echo 0)
+        if [ "${gate_killed:-0}" -gt 0 ]; then
+            warn "Impact gate killed ${gate_killed} findings (known-rejected patterns)"
+        fi
+    fi
+
+    # Recount after all filters
+    recon_only_count=$(grep -c '^\[DO_NOT_SUBMIT' "$validated_file" 2>/dev/null || echo 0)
+    local std_excl_count
+    std_excl_count=$(grep -c '^\[DO_NOT_SUBMIT:STANDARD_EXCLUSION\]' "$validated_file" 2>/dev/null || echo 0)
+    local oos_count
+    oos_count=$(grep -c '^\[DO_NOT_SUBMIT:OOS\]' "$validated_file" 2>/dev/null || echo 0)
+
     if [ "$total" -gt 0 ]; then
         log "Validation: ${confirmed}/${total} findings confirmed live"
+        if [ "$recon_only_count" -gt 0 ]; then
+            warn "DO_NOT_SUBMIT total: ${recon_only_count} (recon-only + standard exclusions + OOS)"
+        fi
+        if [ "$std_excl_count" -gt 0 ]; then
+            warn "Bugcrowd standard exclusions (P5/informational): ${std_excl_count}"
+        fi
+        if [ "$oos_count" -gt 0 ]; then
+            warn "Out-of-scope findings: ${oos_count} (target not in scope_targets.txt)"
+        fi
         if [ "$high_confidence" -gt 0 ]; then
             warn "HIGH-CONFIDENCE findings: ${high_confidence} (see priority_findings.txt)"
         fi
@@ -482,7 +589,7 @@ validate_findings() {
 # ══════════════════════════════════════════════════════════════
 
 generate_manifest() {
-    local finding_files=(nuclei xss sqli ssrf redirect admin secrets sweep misc takeover jwt idor proto race)
+    local finding_files=(nuclei xss sqli ssrf redirect admin secrets sweep misc takeover jwt idor proto race nextjs unicode pathtraversal ssti orm deserial h2c)
     local counts=""
 
     for ff in "${finding_files[@]}"; do
@@ -542,7 +649,7 @@ JSONEOF
 #                    REPORT GENERATION
 # ══════════════════════════════════════════════════════════════
 generate_report() {
-    phase_header 17 "Report Generation"
+    phase_header 24 "Report Generation"
 
     REPORT_FILE="${OUT_DIR}/${SAFE_NAME}_REPORT.md"
     info "Generating ${REPORT_FILE}..."
@@ -566,7 +673,14 @@ generate_report() {
             "${OUT_DIR}/jwt_findings.txt" \
             "${OUT_DIR}/idor_findings.txt" \
             "${OUT_DIR}/proto_findings.txt" \
-            "${OUT_DIR}/race_findings.txt"; do
+            "${OUT_DIR}/race_findings.txt" \
+            "${OUT_DIR}/nextjs_findings.txt" \
+            "${OUT_DIR}/unicode_findings.txt" \
+            "${OUT_DIR}/pathtraversal_findings.txt" \
+            "${OUT_DIR}/ssti_findings.txt" \
+            "${OUT_DIR}/orm_findings.txt" \
+            "${OUT_DIR}/deserial_findings.txt" \
+            "${OUT_DIR}/h2c_findings.txt"; do
             if [ -s "$finding_file" ]; then
                 filter_submitted "$finding_file" "${finding_file}.deduped"
                 mv "${finding_file}.deduped" "$finding_file"
@@ -577,6 +691,7 @@ generate_report() {
     # Count findings
     local nuclei_count xss_count sqli_count ssrf_count redirect_count admin_count secrets_count sweep_count misc_count
     local takeover_count jwt_count idor_count proto_count race_count
+    local nextjs_count unicode_count pathtraversal_count ssti_count orm_count deserial_count h2c_count
     nuclei_count=$(count_lines "${OUT_DIR}/nuclei_findings.txt" 2>/dev/null || echo 0)
     xss_count=$(count_lines "${OUT_DIR}/xss_findings.txt" 2>/dev/null || echo 0)
     sqli_count=$(count_lines "${OUT_DIR}/sqli_findings.txt" 2>/dev/null || echo 0)
@@ -591,6 +706,13 @@ generate_report() {
     idor_count=$(count_lines "${OUT_DIR}/idor_findings.txt" 2>/dev/null || echo 0)
     proto_count=$(count_lines "${OUT_DIR}/proto_findings.txt" 2>/dev/null || echo 0)
     race_count=$(count_lines "${OUT_DIR}/race_findings.txt" 2>/dev/null || echo 0)
+    nextjs_count=$(count_lines "${OUT_DIR}/nextjs_findings.txt" 2>/dev/null || echo 0)
+    unicode_count=$(count_lines "${OUT_DIR}/unicode_findings.txt" 2>/dev/null || echo 0)
+    pathtraversal_count=$(count_lines "${OUT_DIR}/pathtraversal_findings.txt" 2>/dev/null || echo 0)
+    ssti_count=$(count_lines "${OUT_DIR}/ssti_findings.txt" 2>/dev/null || echo 0)
+    orm_count=$(count_lines "${OUT_DIR}/orm_findings.txt" 2>/dev/null || echo 0)
+    deserial_count=$(count_lines "${OUT_DIR}/deserial_findings.txt" 2>/dev/null || echo 0)
+    h2c_count=$(count_lines "${OUT_DIR}/h2c_findings.txt" 2>/dev/null || echo 0)
 
     local url_count all_url_count js_count param_count
     url_count=$(count_lines "${OUT_DIR}/urls.txt" 2>/dev/null || echo 0)
@@ -598,10 +720,11 @@ generate_report() {
     js_count=$(count_lines "${OUT_DIR}/js_files.txt" 2>/dev/null || echo 0)
     param_count=$(count_lines "${OUT_DIR}/parameterized_urls.txt" 2>/dev/null || echo 0)
 
-    local total_findings=$(( nuclei_count + xss_count + sqli_count + ssrf_count + redirect_count + admin_count + secrets_count + sweep_count + misc_count + takeover_count + jwt_count + idor_count + proto_count + race_count ))
+    local total_findings=$(( nuclei_count + xss_count + sqli_count + ssrf_count + redirect_count + admin_count + secrets_count + sweep_count + misc_count + takeover_count + jwt_count + idor_count + proto_count + race_count + nextjs_count + unicode_count + pathtraversal_count + ssti_count + orm_count + deserial_count + h2c_count ))
     local hunt_duration=$(( $(date +%s) - HUNT_START_EPOCH ))
-    local validated_count
+    local validated_count recon_only_count
     validated_count=$(grep -c '^\[CONFIRMED' "${OUT_DIR}/validated_findings.txt" 2>/dev/null || echo 0)
+    recon_only_count=$(grep -c '^\[DO_NOT_SUBMIT:RECON_ONLY\]' "${OUT_DIR}/validated_findings.txt" 2>/dev/null || echo 0)
 
     cat > "$REPORT_FILE" << REPORTEOF
 # Bug Bounty Report: ${TARGET_NAME}
@@ -644,7 +767,19 @@ Automated security assessment of **${TARGET_NAME}** targeting $(count_lines "$DO
 | IDOR / Broken Access | ${idor_count} | — | idor_hunter.sh |
 | Prototype Pollution | ${proto_count} | — | proto_polluter.sh |
 | Race Condition | ${race_count} | — | race_condition.sh |
+| Next.js Cache Poison | ${nextjs_count} | — | nextjs_poison.sh |
+| Unicode WAF Bypass | ${unicode_count} | — | unicode_bypass.sh |
+| Path Traversal | ${pathtraversal_count} | — | path_traversal.sh |
+| SSTI | ${ssti_count} | — | ssti_scan.sh |
+| ORM Injection | ${orm_count} | — | orm_leak.sh |
+| Deserialization | ${deserial_count} | — | deserial_scan.sh |
+| h2c Smuggling | ${h2c_count} | — | h2c_smuggle.sh |
 | **Total** | **${total_findings}** | **${validated_count} confirmed** | |
+| **Recon-Only (DO NOT SUBMIT)** | **${recon_only_count}** | — | — |
+
+> **⚠ SUBMISSION GATE**: ${recon_only_count} findings are tagged RECON_ONLY — these lack demonstrated
+> exploitation and will be closed as Informative. Only submit findings with proven data access,
+> credential use, or auth bypass. See validated_findings.txt for [DO_NOT_SUBMIT] entries.
 
 ### Phase Timing
 
@@ -806,6 +941,76 @@ REPORTEOF
         echo "" >> "$REPORT_FILE"
     fi
 
+    # ── Next.js Cache Poisoning ──
+    if [ "$nextjs_count" -gt 0 ]; then
+        echo '### Next.js Cache Poisoning (P2)' >> "$REPORT_FILE"
+        echo '' >> "$REPORT_FILE"
+        echo '```' >> "$REPORT_FILE"
+        head -20 "${OUT_DIR}/nextjs_findings.txt" >> "$REPORT_FILE"
+        echo '```' >> "$REPORT_FILE"
+        echo "" >> "$REPORT_FILE"
+    fi
+
+    # ── Unicode WAF Bypass ──
+    if [ "$unicode_count" -gt 0 ]; then
+        echo '### Unicode Normalization WAF Bypass (P1-P2)' >> "$REPORT_FILE"
+        echo '' >> "$REPORT_FILE"
+        echo '```' >> "$REPORT_FILE"
+        head -20 "${OUT_DIR}/unicode_findings.txt" >> "$REPORT_FILE"
+        echo '```' >> "$REPORT_FILE"
+        echo "" >> "$REPORT_FILE"
+    fi
+
+    # ── Path Traversal ──
+    if [ "$pathtraversal_count" -gt 0 ]; then
+        echo '### Path Traversal (P1-P2)' >> "$REPORT_FILE"
+        echo '' >> "$REPORT_FILE"
+        echo '```' >> "$REPORT_FILE"
+        head -20 "${OUT_DIR}/pathtraversal_findings.txt" >> "$REPORT_FILE"
+        echo '```' >> "$REPORT_FILE"
+        echo "" >> "$REPORT_FILE"
+    fi
+
+    # ── SSTI ──
+    if [ "$ssti_count" -gt 0 ]; then
+        echo '### Server-Side Template Injection (P1)' >> "$REPORT_FILE"
+        echo '' >> "$REPORT_FILE"
+        echo '```' >> "$REPORT_FILE"
+        head -20 "${OUT_DIR}/ssti_findings.txt" >> "$REPORT_FILE"
+        echo '```' >> "$REPORT_FILE"
+        echo "" >> "$REPORT_FILE"
+    fi
+
+    # ── ORM Injection ──
+    if [ "$orm_count" -gt 0 ]; then
+        echo '### ORM Injection / Data Leak (P1-P2)' >> "$REPORT_FILE"
+        echo '' >> "$REPORT_FILE"
+        echo '```' >> "$REPORT_FILE"
+        head -20 "${OUT_DIR}/orm_findings.txt" >> "$REPORT_FILE"
+        echo '```' >> "$REPORT_FILE"
+        echo "" >> "$REPORT_FILE"
+    fi
+
+    # ── Deserialization ──
+    if [ "$deserial_count" -gt 0 ]; then
+        echo '### Deserialization (P1)' >> "$REPORT_FILE"
+        echo '' >> "$REPORT_FILE"
+        echo '```' >> "$REPORT_FILE"
+        head -20 "${OUT_DIR}/deserial_findings.txt" >> "$REPORT_FILE"
+        echo '```' >> "$REPORT_FILE"
+        echo "" >> "$REPORT_FILE"
+    fi
+
+    # ── h2c Smuggling ──
+    if [ "$h2c_count" -gt 0 ]; then
+        echo '### HTTP/2 h2c Smuggling (P2)' >> "$REPORT_FILE"
+        echo '' >> "$REPORT_FILE"
+        echo '```' >> "$REPORT_FILE"
+        head -20 "${OUT_DIR}/h2c_findings.txt" >> "$REPORT_FILE"
+        echo '```' >> "$REPORT_FILE"
+        echo "" >> "$REPORT_FILE"
+    fi
+
     # ── Priority Findings (high-confidence, triage first) ──
     if [ -s "${OUT_DIR}/priority_findings.txt" ]; then
         local p_count
@@ -891,7 +1096,7 @@ SECTION
 
 ## Methodology
 
-This report was generated using hunt.sh v${VERSION} — a modular 17-phase hunting pipeline:
+This report was generated using hunt.sh v${VERSION} — a modular 24-phase hunting pipeline:
 
 1. **Recon** — subfinder, httpx (w/ header analysis), dnsx (CNAME takeover), gau, katana, arjun, nmap, ZoomeyeSearch
 2. **WAF Detection** — EvilWAF, CF-GeoBypasser
@@ -909,6 +1114,13 @@ This report was generated using hunt.sh v${VERSION} — a modular 17-phase hunti
 14. **IDOR / Broken Access** — Auth removal, ID manipulation, horizontal access (token swap), method switching
 15. **Prototype Pollution** — JSON body + query param injection, __proto__ + constructor, persistence verification
 16. **Race Condition** — Concurrent request firing (aiohttp), duplicate success detection, timing analysis
+17. **Next.js Cache Poison** — CVE-2024-46982 SSR→SSG, __nextDataReq, middleware prefetch, RSC, locale
+18. **Unicode WAF Bypass** — Fullwidth chars, homoglyphs, overlong UTF-8 to bypass WAF filtering
+19. **Path Traversal** — 20+ encoding variants (URL, double, overlong, null byte, PHP wrappers, Java semicolons)
+20. **SSTI** — Polyglot detection, engine fingerprinting (Jinja2/Twig/Freemarker/Velocity/ERB/EJS), safe escalation
+21. **ORM Injection** — Django/Rails Ransack/Prisma/Sequelize filter operators, differential response analysis
+22. **Deserialization** — Java/PHP/.NET/Python serialized objects in responses/cookies/params, ViewState analysis
+23. **h2c Smuggling** — HTTP/2 cleartext upgrade, CONNECT tunneling, WebSocket upgrade bypass, TE desync
 17. **Report** — Markdown generation + type-aware validation + priority triage + JSON manifest
 
 ---
@@ -1097,9 +1309,44 @@ CFGEOF
     run_phase 16 "race_condition" "race_condition.sh" -u "${OUT_DIR}/all_urls.txt" -o "$OUT_DIR" -t "$THREADS"
 
     # ═══════════════════════════════════════════════════════
-    #  Phase 16.5: Auto-Validation
+    #  Phase 17: Next.js Cache Poisoning
     # ═══════════════════════════════════════════════════════
-    phase_header "16.5" "Auto-Validation"
+    run_phase 17 "nextjs_poison" "nextjs_poison.sh" -u "${OUT_DIR}/urls.txt" -o "$OUT_DIR" -t "$THREADS"
+
+    # ═══════════════════════════════════════════════════════
+    #  Phase 18: Unicode Normalization WAF Bypass
+    # ═══════════════════════════════════════════════════════
+    run_phase 18 "unicode_bypass" "unicode_bypass.sh" -u "${OUT_DIR}/parameterized_urls.txt" -o "$OUT_DIR" -t "$THREADS"
+
+    # ═══════════════════════════════════════════════════════
+    #  Phase 19: Path Traversal
+    # ═══════════════════════════════════════════════════════
+    run_phase 19 "path_traversal" "path_traversal.sh" -u "${OUT_DIR}/parameterized_urls.txt" -o "$OUT_DIR" -t "$THREADS"
+
+    # ═══════════════════════════════════════════════════════
+    #  Phase 20: Server-Side Template Injection
+    # ═══════════════════════════════════════════════════════
+    run_phase 20 "ssti_scan" "ssti_scan.sh" -u "${OUT_DIR}/parameterized_urls.txt" -o "$OUT_DIR" -t "$THREADS"
+
+    # ═══════════════════════════════════════════════════════
+    #  Phase 21: ORM Injection / Data Leak
+    # ═══════════════════════════════════════════════════════
+    run_phase 21 "orm_leak" "orm_leak.sh" -u "${OUT_DIR}/all_urls.txt" -o "$OUT_DIR" -t "$THREADS"
+
+    # ═══════════════════════════════════════════════════════
+    #  Phase 22: Deserialization Scanner
+    # ═══════════════════════════════════════════════════════
+    run_phase 22 "deserial_scan" "deserial_scan.sh" -u "${OUT_DIR}/urls.txt" -o "$OUT_DIR" -t "$THREADS"
+
+    # ═══════════════════════════════════════════════════════
+    #  Phase 23: HTTP/2 h2c Smuggling
+    # ═══════════════════════════════════════════════════════
+    run_phase 23 "h2c_smuggle" "h2c_smuggle.sh" -u "${OUT_DIR}/urls.txt" -o "$OUT_DIR" -t "$THREADS"
+
+    # ═══════════════════════════════════════════════════════
+    #  Phase 23.5: Auto-Validation
+    # ═══════════════════════════════════════════════════════
+    phase_header "23.5" "Auto-Validation"
     validate_findings
 
     # ═══════════════════════════════════════════════════════

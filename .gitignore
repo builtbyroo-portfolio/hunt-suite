@@ -74,6 +74,24 @@ proxy-production.lime.bike/
 soundcloud.com/
 unico.io/
 
+# Target-specific recon data directories (added 2026-03-10)
+canva.com/
+etsy.com/
+fisglobal.com/
+meraki.com/
+netgear.com/
+skyscanner.net/
+sophos.com/
+tripadvisor.com/
+verisign.com/
+xfinity.com/
+
+# Misc data files
+subfinder
+hunter2/
+research/
+Bugcrowd_VRT_LIST.txt
+
 # Standalone campaign scripts and misc
 campaign.sh
 CLAUDE.md

@@ -309,8 +309,10 @@ fi
 info "Step 3: Computing SRI coverage statistics..."
 
 # Re-count from findings file since subshell increments don't propagate
-total_external=$(count_lines "$resource_tracking")
-total_without_sri=$(grep -c '\[DO_NOT_SUBMIT\]' "$SRI_FINDINGS" 2>/dev/null || echo 0)
+total_external=$(count_lines "$resource_tracking" | tr -d '[:space:]')
+total_without_sri=$(grep -c '\[DO_NOT_SUBMIT\]' "$SRI_FINDINGS" 2>/dev/null | tr -d '[:space:]' || echo 0)
+[[ -z "$total_external" ]] && total_external=0
+[[ -z "$total_without_sri" ]] && total_without_sri=0
 total_with_sri=$((total_external - total_without_sri))
 total_scripts_no_sri=$(grep -c 'External script without SRI\|CDN script without SRI' "$SRI_FINDINGS" 2>/dev/null || echo 0)
 total_styles_no_sri=$(grep -c 'External stylesheet without SRI\|CDN stylesheet without SRI' "$SRI_FINDINGS" 2>/dev/null || echo 0)

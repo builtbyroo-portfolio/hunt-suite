@@ -40,8 +40,30 @@ phase_header 1 "$SCRIPT_DESC"
 
 # ── Subdomain Enumeration ──
 info "Running subfinder..."
-echo "$DOMAINS_CLEAN" | subfinder -silent -all 2>/dev/null | sort -u > "${OUT_DIR}/subdomains.txt"
-log "Subdomains found: $(count_lines "${OUT_DIR}/subdomains.txt")"
+echo "$DOMAINS_CLEAN" | subfinder -silent -all 2>/dev/null | sort -u > "${OUT_DIR}/subdomains_raw.txt"
+log "Subdomains (raw): $(count_lines "${OUT_DIR}/subdomains_raw.txt")"
+
+# ── Subdomain Permutation (alterx) ──
+if check_tool alterx 2>/dev/null; then
+    info "Running alterx (subdomain permutation from discovered patterns)..."
+    cat "${OUT_DIR}/subdomains_raw.txt" | alterx -silent 2>/dev/null | sort -u > "${OUT_DIR}/subdomains_permuted.txt"
+    perm_count=$(count_lines "${OUT_DIR}/subdomains_permuted.txt")
+    log "Permuted subdomains: ${perm_count}"
+else
+    > "${OUT_DIR}/subdomains_permuted.txt"
+fi
+
+# ── DNS Resolution + Wildcard Filtering (dnsx) ──
+if check_tool dnsx 2>/dev/null; then
+    info "Running dnsx (DNS resolution + wildcard filtering)..."
+    cat "${OUT_DIR}/subdomains_raw.txt" "${OUT_DIR}/subdomains_permuted.txt" 2>/dev/null | \
+        sort -u | dnsx -silent -a -resp -wd 2>/dev/null | \
+        awk '{print $1}' | sort -u > "${OUT_DIR}/subdomains.txt"
+    log "Subdomains (resolved, wildcards filtered): $(count_lines "${OUT_DIR}/subdomains.txt")"
+else
+    cp "${OUT_DIR}/subdomains_raw.txt" "${OUT_DIR}/subdomains.txt"
+    log "Subdomains (no DNS filtering): $(count_lines "${OUT_DIR}/subdomains.txt")"
+fi
 
 # ── CNAME Chain Resolution (subdomain takeover detection) ──
 if check_tool dnsx 2>/dev/null; then
@@ -170,6 +192,24 @@ log "Total unique URLs: $(count_lines "${OUT_DIR}/all_urls.txt")"
 # Extract JS files
 grep -iP '\.(js|mjs)(\?|$)' "${OUT_DIR}/all_urls.txt" 2>/dev/null | sort -u > "${OUT_DIR}/js_files.txt"
 log "JavaScript files: $(count_lines "${OUT_DIR}/js_files.txt")"
+
+# ── JS Endpoint Extraction (xnLinkFinder) ──
+if check_tool xnLinkFinder 2>/dev/null && [ -s "${OUT_DIR}/js_files.txt" ]; then
+    info "Running xnLinkFinder (JS endpoint + parameter extraction)..."
+    js_count=$(count_lines "${OUT_DIR}/js_files.txt")
+    head -100 "${OUT_DIR}/js_files.txt" | xnLinkFinder -i - \
+        -o "${OUT_DIR}/js_endpoints.txt" \
+        -op "${OUT_DIR}/js_parameters.txt" \
+        -sf "$(echo "$DOMAINS_CLEAN" | head -1)" \
+        2>/dev/null || true
+    log "JS endpoints: $(count_lines "${OUT_DIR}/js_endpoints.txt")"
+    log "JS parameters: $(count_lines "${OUT_DIR}/js_parameters.txt")"
+    # Merge JS endpoints into all URLs
+    if [ -s "${OUT_DIR}/js_endpoints.txt" ]; then
+        cat "${OUT_DIR}/js_endpoints.txt" >> "${OUT_DIR}/all_urls.txt"
+        sort -u -o "${OUT_DIR}/all_urls.txt" "${OUT_DIR}/all_urls.txt"
+    fi
+fi
 
 # Extract parameterized URLs
 grep '=' "${OUT_DIR}/all_urls.txt" 2>/dev/null | sort -u > "${OUT_DIR}/parameterized_urls.txt"
